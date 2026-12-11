@@ -47,6 +47,13 @@
   <div id="facing"><b>北</b> を見ています<br><span id="deg" style="color:#999;font-size:12px"></span></div>
 </div>
 <div id="savePanel">
+  <label>見え方
+    <select id="projSel">
+      <option value="0">普通（透視）</option>
+      <option value="1">広角・横（パニーニ）</option>
+      <option value="2">広角・全方向（ステレオ）</option>
+    </select>
+  </label>
   <label>縦横比
     <select id="aspSel">
       <option value="screen">画面と同じ</option>
@@ -95,11 +102,26 @@ in vec2 p; out vec2 v; void main(){ v = p; gl_Position = vec4(p, 0.0, 1.0); }`;
 const FS = `#version 300 es
 precision highp float;
 in vec2 v; out vec4 o;
-uniform float uTanV, uAspect, uYaw, uPitch, uBand, uTiles, uCaps, uCapT, uCapLo, uCapHi;
+uniform float uTanV, uAspect, uYaw, uPitch, uBand, uTiles, uCaps, uCapT, uCapLo, uCapHi, uProj;
 uniform sampler2D uT0, uT1, uT2, uT3, uUp, uDown;
 const float TAU = 6.2831853;
 void main() {
-  vec3 d = vec3(v.x * uTanV * uAspect, v.y * uTanV, 1.0);
+  // 画面上の点 → 視線（画面の中央の大きさはどれも同じ）
+  //   uProj 0：普通の透視。1：パニーニ（縦の線はまっすぐのまま、横の端の引き伸ばしを減らす）
+  //   2：ステレオ（上下左右すべての端の引き伸ばしを減らす。直線は少し曲がる）
+  vec2 sp = vec2(v.x * uTanV * uAspect, v.y * uTanV);
+  vec3 d = vec3(sp, 1.0);
+  if (uProj > 0.5 && uProj < 1.5) {
+    float k = sp.x * sp.x / 4.0;
+    float cl = (-k + sqrt(max(k * k - (k + 1.0) * (k - 1.0), 0.0))) / (k + 1.0);
+    float S = 2.0 / (1.0 + cl);
+    float lo = atan(sp.x, S * cl);
+    d = vec3(sin(lo), sp.y / S, cos(lo));
+  } else if (uProj > 1.5) {
+    float r = length(sp);
+    float th = 2.0 * atan(r * 0.5);
+    d = r > 1e-6 ? vec3(sp / r * sin(th), cos(th)) : vec3(0.0, 0.0, 1.0);
+  }
   float c = cos(uPitch), s = sin(uPitch);
   d = vec3(d.x, d.y * c + d.z * s, -d.y * s + d.z * c);
   c = cos(uYaw); s = sin(uYaw);
@@ -151,7 +173,7 @@ const loc = gl.getAttribLocation(prog, "p");
 gl.enableVertexAttribArray(loc);
 gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
 const U = {};
-["uTanV", "uAspect", "uYaw", "uPitch", "uBand", "uTiles", "uCaps", "uCapT", "uCapLo", "uCapHi", "uT0", "uT1", "uT2", "uT3", "uUp", "uDown"]
+["uTanV", "uAspect", "uYaw", "uPitch", "uBand", "uTiles", "uCaps", "uCapT", "uCapLo", "uCapHi", "uProj", "uT0", "uT1", "uT2", "uT3", "uUp", "uDown"]
   .forEach(n => U[n] = gl.getUniformLocation(prog, n));
 gl.uniform1f(U.uBand, BAND * DEG);
 gl.uniform1f(U.uCaps, HAS_CAPS ? 1 : 0);
@@ -163,6 +185,13 @@ gl.uniform1f(U.uCapLo, capEdge < 40 ? capEdge + 0.2 : 41);
 gl.uniform1f(U.uCapHi, capEdge < 40 ? capEdge + 1.5 : 44);
 
 let yaw = 0, pitch = 0, vfov = 50 * DEG, aspect = 1;
+let proj = __PROJ__;  // 見え方：0 = 普通の透視、1 = パニーニ、2 = ステレオ
+// 画面の横の端の位置（透視図の平面の座標）→ 正面からの横の角度
+function screenLon(x) {
+  if (proj === 1) { const k = x * x / 4, cl = (-k + Math.sqrt(Math.max(k * k - (k + 1) * (k - 1), 0))) / (k + 1); return Math.atan2(x, 2 / (1 + cl) * cl); }
+  if (proj === 2) return 2 * Math.atan(x / 2);
+  return Math.atan(x);
+}
 const MIN_VFOV = 12 * DEG;
 // 横の画角は最大110度。真上・真下がないときは、上下の端が帯の外に出ない範囲に収める
 function maxVfov() {
@@ -229,10 +258,13 @@ function updateFrame() {
     left: (innerWidth - fw) / 2 + "px", top: (innerHeight - fh) / 2 + "px" });
 }
 aspSel.addEventListener("change", updateFrame);
+const projSel = document.getElementById("projSel");
+projSel.value = String(proj);
+projSel.addEventListener("change", () => { proj = +projSel.value; projSel.blur(); });
 const names8 = ["北", "北東", "東", "南東", "南", "南西", "西", "北西"];
 function viewNumbers(tanV, a) {
   const heading = ((yaw / DEG) % 360 + 360) % 360;
-  const hfov = 2 * Math.atan(tanV * a) / DEG;
+  const hfov = 2 * screenLon(tanV * a) / DEG;
   return { heading, hfov, dir: names8[Math.round(heading / 45) % 8] };
 }
 function saveView() {
@@ -245,7 +277,7 @@ function saveView() {
   gl.viewport(0, 0, outW, outH);
   draw(tanV, a);
   const n = viewNumbers(tanV, a);
-  const name = `${document.title}_${n.dir}_方位${n.heading.toFixed(0)}_上下${(pitch / DEG).toFixed(0)}_画角${n.hfov.toFixed(0)}_${outW}x${outH}.png`;
+  const name = `${document.title}${["", "_パニーニ", "_ステレオ"][proj]}_${n.dir}_方位${n.heading.toFixed(0)}_上下${(pitch / DEG).toFixed(0)}_画角${n.hfov.toFixed(0)}_${outW}x${outH}.png`;
   canvas.toBlob(blob => {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -263,6 +295,7 @@ function draw(tanV, a) {
   gl.uniform1f(U.uAspect, a);
   gl.uniform1f(U.uYaw, yaw);
   gl.uniform1f(U.uPitch, pitch);
+  gl.uniform1f(U.uProj, proj);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 }
 
