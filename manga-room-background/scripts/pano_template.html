@@ -28,6 +28,12 @@
     font-weight: 700; cursor: pointer; font-family: inherit; font-size: 13px; }
   #saveBtn:disabled { opacity: .5; cursor: default; }
   #saveMsg { color: #9c9; font-size: 12px; min-height: 1em; }
+  #uiToggle { position: fixed; right: 12px; bottom: 12px; width: 34px; height: 34px; border-radius: 50%;
+    border: 1px solid rgba(255,255,255,.35); background: rgba(0,0,0,.35); color: #fff; opacity: .45;
+    cursor: pointer; padding: 0; display: flex; align-items: center; justify-content: center; transition: opacity .2s; }
+  #uiToggle:hover, #uiToggle:focus-visible { opacity: .9; }
+  body.noui .hud, body.noui #savePanel { display: none !important; }
+  body.noui #frame { display: none !important; }
 </style>
 </head>
 <body>
@@ -76,7 +82,13 @@
   <button id="saveBtn">この画角を保存（P）</button>
   <div id="saveMsg"></div>
 </div>
-<div class="hud" id="help">ドラッグ／矢印キー：見回す（一周・真上・真下まで）　ホイール：ズーム</div>
+<button id="uiToggle" title="表示を隠す（H）" aria-label="表示を隠す（H）" aria-pressed="false">
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/>
+    <line id="uiSlash" x1="3" y1="21" x2="21" y2="3" style="display:none"/>
+  </svg>
+</button>
+<div class="hud" id="help">ドラッグ／矢印キー：見回す（一周・真上・真下まで）　ホイール：ズーム　H：表示を隠す</div>
 <script>
 // パノラマ：正距円筒図法の帯（横は一周360度、画像の横50% = 北、縦は上下 BAND 度ずつ）
 // ＋ 真上（天井）・真下（床）の正方形（画角 CAP_FOV 度の透視投影、画像の上 = 北）。真上は見上げた向き（東が左）、真下は見下ろした向き（東が右）
@@ -225,6 +237,7 @@ addEventListener("keydown", e => {
   if (k === "+" || k === "=") { vfov /= 1.15; clampAll(); }
   else if (k === "-") { vfov *= 1.15; clampAll(); }
   else if (k === "p") saveView();
+  else if (k === "h") toggleUI();
   else keys.add(k);
   if (k.startsWith("arrow")) e.preventDefault();
 });
@@ -289,6 +302,15 @@ function saveView() {
   resize();
 }
 document.getElementById("saveBtn").addEventListener("click", saveView);
+// 右下のボタン（H キー）で、方位・保存パネル・操作説明を隠す／出す
+const uiBtn = document.getElementById("uiToggle");
+function toggleUI() {
+  const off = document.body.classList.toggle("noui");
+  document.getElementById("uiSlash").style.display = off ? "" : "none";
+  const t = off ? "表示を出す（H）" : "表示を隠す（H）";
+  uiBtn.title = t; uiBtn.setAttribute("aria-label", t); uiBtn.setAttribute("aria-pressed", String(off));
+}
+uiBtn.addEventListener("click", () => { toggleUI(); uiBtn.blur(); });
 
 function draw(tanV, a) {
   gl.uniform1f(U.uTanV, tanV);
