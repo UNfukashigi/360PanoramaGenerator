@@ -12,7 +12,7 @@ a single-file HTML viewer, and loop videos for social media. Image generation us
 
 ## サンプル
 
-- 見回せるビューア（ブラウザでそのまま開けます）：[https://fukachan.jp/tools/360PanoramaGenerator/sample_cafe](https://fukachan.jp/tools/360PanoramaGenerator/sample_cafe)（ダウンロードして開くなら [samples/cafe_panorama_viewer.html](samples/cafe_panorama_viewer.html)、約4MB）
+- 見回せるビューア（ブラウザでそのまま開けます）：[https://fukachan.jp/tools/360PanoramaGenerator/sample_rooftop](https://fukachan.jp/tools/360PanoramaGenerator/sample_rooftop)
 - 10秒の見回し動画（1周 → 真上 → 真下 → 正面に戻る）
 
 <img src="samples/cafe_tour10.gif" width="480">
