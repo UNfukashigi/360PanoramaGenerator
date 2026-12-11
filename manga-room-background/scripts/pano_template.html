@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; overflow: hidden;
+    font-family: "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif; color: #eee; }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: grab; touch-action: none; }
+  canvas.dragging { cursor: grabbing; }
+  .hud { position: fixed; pointer-events: none; }
+  #compassBox { top: 14px; left: 14px; display: flex; align-items: center; gap: 12px;
+    background: rgba(0,0,0,.45); padding: 8px 14px 8px 8px; border-radius: 12px; }
+  #compass text { font-size: 13px; fill: #ddd; font-weight: 600; }
+  #facing { font-size: 15px; line-height: 1.5; }
+  #facing b { font-size: 22px; color: #ffd34d; }
+  #help { bottom: 12px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.45);
+    padding: 6px 14px; border-radius: 8px; font-size: 13px; white-space: nowrap; color: #ccc; }
+  #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 16px; }
+  #frame { position: fixed; pointer-events: none; border: 2px solid rgba(255,211,77,.9);
+    box-shadow: 0 0 0 100vmax rgba(0,0,0,.4); display: none; }
+  #savePanel { position: fixed; right: 14px; top: 14px; background: rgba(0,0,0,.55); border-radius: 12px;
+    padding: 10px 12px; font-size: 13px; display: flex; flex-direction: column; gap: 6px; min-width: 190px; }
+  #savePanel label { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: #ccc; }
+  #savePanel select { background: #222; color: #eee; border: 1px solid #555; border-radius: 6px; padding: 3px 4px; font-family: inherit; }
+  #saveBtn { margin-top: 2px; background: #ffd34d; color: #111; border: 0; border-radius: 8px; padding: 7px 10px;
+    font-weight: 700; cursor: pointer; font-family: inherit; font-size: 13px; }
+  #saveBtn:disabled { opacity: .5; cursor: default; }
+  #saveMsg { color: #9c9; font-size: 12px; min-height: 1em; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="frame"></div>
+<div id="loading">読み込み中…</div>
+<div class="hud" id="compassBox">
+  <svg id="compass" width="84" height="84" viewBox="-42 -42 84 84">
+    <circle r="40" fill="rgba(255,255,255,.06)" stroke="#666"/>
+    <path id="cone" fill="rgba(255,211,77,.35)" stroke="#ffd34d" stroke-width="1"/>
+    <circle r="3" fill="#ffd34d"/>
+    <text x="0" y="-27" text-anchor="middle" dominant-baseline="middle">北</text>
+    <text x="27" y="0" text-anchor="middle" dominant-baseline="middle">東</text>
+    <text x="0" y="27" text-anchor="middle" dominant-baseline="middle">南</text>
+    <text x="-27" y="0" text-anchor="middle" dominant-baseline="middle">西</text>
+  </svg>
+  <div id="facing"><b>北</b> を見ています<br><span id="deg" style="color:#999;font-size:12px"></span></div>
+</div>
+<div id="savePanel">
+  <label>縦横比
+    <select id="aspSel">
+      <option value="screen">画面と同じ</option>
+      <option value="1.7778">16:9</option>
+      <option value="1.5">3:2</option>
+      <option value="1.3333">4:3</option>
+      <option value="1">1:1</option>
+      <option value="0.75">3:4</option>
+      <option value="0.6667">2:3</option>
+      <option value="0.5625">9:16</option>
+    </select>
+  </label>
+  <label>大きさ
+    <select id="sizeSel">
+      <option value="2048">長辺 2048px</option>
+      <option value="4096" selected>長辺 4096px</option>
+      <option value="8192">長辺 8192px</option>
+    </select>
+  </label>
+  <button id="saveBtn">この画角を保存（P）</button>
+  <div id="saveMsg"></div>
+</div>
+<div class="hud" id="help">ドラッグ／矢印キー：見回す（一周・真上・真下まで）　ホイール：ズーム</div>
+<script>
+// パノラマ：正距円筒図法の帯（横は一周360度、画像の横50% = 北、縦は上下 BAND 度ずつ）
+// ＋ 真上（天井）・真下（床）の正方形（画角 CAP_FOV 度の透視投影、画像の上 = 北）。真上は見上げた向き（東が左）、真下は見下ろした向き（東が右）
+const IMAGE = "__IMAGE__";
+const UP_IMAGE = "__UP__";
+const DOWN_IMAGE = "__DOWN__";
+const CAP_FOV = __CAPFOV__;  // 真上・真下の正方形の画角（度）
+const BAND = 45;
+const DEG = Math.PI / 180;
+const HAS_CAPS = !!(UP_IMAGE && DOWN_IMAGE);
+
+const canvas = document.getElementById("c");
+const gl = canvas.getContext("webgl2", { antialias: false });
+if (!gl) {
+  document.getElementById("loading").textContent = "このブラウザは WebGL2 に対応していないため表示できません（Chrome・Edge・Firefox・Safari の新しい版で開いてください）";
+  throw new Error("WebGL2 not available");
+}
+
+// 大きな帯の画像は横に分割して最大4枚のテクスチャに載せる。
+// 継ぎ目（atan の折り返し）と分割の境目でミップマップが乱れないよう、勾配は経度から計算して textureGrad で渡す
+const VS = `#version 300 es
+in vec2 p; out vec2 v; void main(){ v = p; gl_Position = vec4(p, 0.0, 1.0); }`;
+const FS = `#version 300 es
+precision highp float;
+in vec2 v; out vec4 o;
+uniform float uTanV, uAspect, uYaw, uPitch, uBand, uTiles, uCaps, uCapT, uCapLo, uCapHi;
+uniform sampler2D uT0, uT1, uT2, uT3, uUp, uDown;
+const float TAU = 6.2831853;
+void main() {
+  vec3 d = vec3(v.x * uTanV * uAspect, v.y * uTanV, 1.0);
+  float c = cos(uPitch), s = sin(uPitch);
+  d = vec3(d.x, d.y * c + d.z * s, -d.y * s + d.z * c);
+  c = cos(uYaw); s = sin(uYaw);
+  d = vec3(d.x * c + d.z * s, d.y, -d.x * s + d.z * c);
+  float lon = atan(d.x, d.z);
+  float lat = atan(d.y, length(d.xz));
+  float u = fract(lon / TAU + 0.5);
+  float t = clamp(0.5 - lat / (2.0 * uBand), 0.0, 1.0);
+  float dx = dFdx(lon), dy = dFdy(lon);
+  dx -= TAU * floor(dx / TAU + 0.5);
+  dy -= TAU * floor(dy / TAU + 0.5);
+  vec2 gx = vec2(dx / TAU * uTiles, dFdx(t));
+  vec2 gy = vec2(dy / TAU * uTiles, dFdy(t));
+  float fu = u * uTiles;
+  float i = min(floor(fu), uTiles - 1.0);
+  vec2 uv = vec2(fu - i, t);
+  vec3 col;
+  if (i < 0.5) col = textureGrad(uT0, uv, gx, gy).rgb;
+  else if (i < 1.5) col = textureGrad(uT1, uv, gx, gy).rgb;
+  else if (i < 2.5) col = textureGrad(uT2, uv, gx, gy).rgb;
+  else col = textureGrad(uT3, uv, gx, gy).rgb;
+
+  // 真上・真下：|緯度| uCapLo〜uCapHi 度で帯から切り替える。正方形の外（画角の外）は使わない
+  float ay = max(abs(d.y), 1e-3);
+  vec2 cuv = d.y > 0.0 ? vec2(-d.x / ay, -d.z / ay) : vec2(d.x / ay, -d.z / ay);
+  cuv = cuv / uCapT * 0.5 + 0.5;
+  vec2 cgx = dFdx(cuv), cgy = dFdy(cuv);
+  float inside = step(max(abs(cuv.x - 0.5), abs(cuv.y - 0.5)), 0.5);
+  float w = uCaps * inside * smoothstep(uCapLo, uCapHi, abs(lat) / 0.01745329);
+  if (w > 0.0) {
+    vec2 q = clamp(cuv, 0.0, 1.0);
+    vec3 cc = d.y > 0.0 ? textureGrad(uUp, q, cgx, cgy).rgb : textureGrad(uDown, q, cgx, cgy).rgb;
+    col = mix(col, cc, w);
+  }
+  o = vec4(col, 1.0);
+}`;
+function sh(type, src) {
+  const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS));
+gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog); gl.useProgram(prog);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+const loc = gl.getAttribLocation(prog, "p");
+gl.enableVertexAttribArray(loc);
+gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+const U = {};
+["uTanV", "uAspect", "uYaw", "uPitch", "uBand", "uTiles", "uCaps", "uCapT", "uCapLo", "uCapHi", "uT0", "uT1", "uT2", "uT3", "uUp", "uDown"]
+  .forEach(n => U[n] = gl.getUniformLocation(prog, n));
+gl.uniform1f(U.uBand, BAND * DEG);
+gl.uniform1f(U.uCaps, HAS_CAPS ? 1 : 0);
+gl.uniform1f(U.uCapT, Math.tan(CAP_FOV / 2 * DEG));
+// 画角が広い（東西南北でも緯度45度より下まで写る）ときは、帯の端より手前で切り替える。
+// 90度のときは東西南北で正方形が緯度45度からしか始まらないので、41〜44度で切り替える（外は帯のまま）
+const capEdge = 90 - CAP_FOV / 2;
+gl.uniform1f(U.uCapLo, capEdge < 40 ? capEdge + 0.2 : 41);
+gl.uniform1f(U.uCapHi, capEdge < 40 ? capEdge + 1.5 : 44);
+
+let yaw = 0, pitch = 0, vfov = 50 * DEG, aspect = 1;
+const MIN_VFOV = 12 * DEG;
+// 横の画角は最大110度。真上・真下がないときは、上下の端が帯の外に出ない範囲に収める
+function maxVfov() {
+  const m = 2 * Math.atan(Math.tan(55 * DEG) / Math.max(aspect, 1));
+  return HAS_CAPS ? Math.min(m, 100 * DEG) : Math.min(m, 2 * BAND * DEG - 0.5 * DEG);
+}
+function clampAll() {
+  vfov = Math.min(maxVfov(), Math.max(MIN_VFOV, vfov));
+  const lim = HAS_CAPS ? 89.5 * DEG : BAND * DEG - vfov / 2;
+  pitch = Math.max(-lim, Math.min(lim, pitch));
+}
+
+let drag = null;
+canvas.addEventListener("pointerdown", e => { drag = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); canvas.classList.add("dragging"); });
+canvas.addEventListener("pointermove", e => {
+  if (!drag) return;
+  const k = vfov / canvas.clientHeight;
+  yaw -= (e.clientX - drag.x) * k;
+  pitch += (e.clientY - drag.y) * k;
+  drag = { x: e.clientX, y: e.clientY };
+  clampAll();
+});
+const endDrag = () => { drag = null; canvas.classList.remove("dragging"); };
+canvas.addEventListener("pointerup", endDrag);
+canvas.addEventListener("pointercancel", endDrag);
+canvas.addEventListener("wheel", e => { e.preventDefault(); vfov *= Math.exp(e.deltaY * 0.0012); clampAll(); }, { passive: false });
+const keys = new Set();
+addEventListener("keydown", e => {
+  if (e.target.tagName === "SELECT") return;
+  const k = e.key.toLowerCase();
+  if (k === "+" || k === "=") { vfov /= 1.15; clampAll(); }
+  else if (k === "-") { vfov *= 1.15; clampAll(); }
+  else if (k === "p") saveView();
+  else keys.add(k);
+  if (k.startsWith("arrow")) e.preventDefault();
+});
+addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+
+function resize() {
+  const dpr = Math.min(2, devicePixelRatio || 1);
+  canvas.width = Math.round(innerWidth * dpr);
+  canvas.height = Math.round(innerHeight * dpr);
+  aspect = innerWidth / innerHeight;
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  clampAll();
+  updateFrame();
+}
+addEventListener("resize", resize);
+
+// ---- 保存（縦横比の枠と、その枠の中を指定の大きさで書き出す） ----
+const aspSel = document.getElementById("aspSel"), sizeSel = document.getElementById("sizeSel");
+const frameEl = document.getElementById("frame"), saveMsg = document.getElementById("saveMsg");
+function frameRect() {
+  const a = aspSel.value === "screen" ? aspect : +aspSel.value;
+  let fw = innerWidth * 0.94, fh = fw / a;
+  if (fh > innerHeight * 0.94) { fh = innerHeight * 0.94; fw = fh * a; }
+  if (aspSel.value === "screen") { fw = innerWidth; fh = innerHeight; }
+  return { a, fw, fh };
+}
+function updateFrame() {
+  if (aspSel.value === "screen") { frameEl.style.display = "none"; return; }
+  const { fw, fh } = frameRect();
+  Object.assign(frameEl.style, { display: "block", width: fw + "px", height: fh + "px",
+    left: (innerWidth - fw) / 2 + "px", top: (innerHeight - fh) / 2 + "px" });
+}
+aspSel.addEventListener("change", updateFrame);
+const names8 = ["北", "北東", "東", "南東", "南", "南西", "西", "北西"];
+function viewNumbers(tanV, a) {
+  const heading = ((yaw / DEG) % 360 + 360) % 360;
+  const hfov = 2 * Math.atan(tanV * a) / DEG;
+  return { heading, hfov, dir: names8[Math.round(heading / 45) % 8] };
+}
+function saveView() {
+  const { a, fh } = frameRect();
+  const tanV = Math.tan(vfov / 2) * fh / innerHeight;
+  const maxRB = Math.min(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), gl.getParameter(gl.MAX_VIEWPORT_DIMS)[0]);
+  const L = Math.min(+sizeSel.value, maxRB);
+  const outW = Math.round(a >= 1 ? L : L * a), outH = Math.round(a >= 1 ? L / a : L);
+  canvas.width = outW; canvas.height = outH;
+  gl.viewport(0, 0, outW, outH);
+  draw(tanV, a);
+  const n = viewNumbers(tanV, a);
+  const name = `${document.title}_${n.dir}_方位${n.heading.toFixed(0)}_上下${(pitch / DEG).toFixed(0)}_画角${n.hfov.toFixed(0)}_${outW}x${outH}.png`;
+  canvas.toBlob(blob => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url; link.download = name; document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    saveMsg.textContent = `保存しました：${outW}×${outH}`;
+    setTimeout(() => saveMsg.textContent = "", 4000);
+  }, "image/png");
+  resize();
+}
+document.getElementById("saveBtn").addEventListener("click", saveView);
+
+function draw(tanV, a) {
+  gl.uniform1f(U.uTanV, tanV);
+  gl.uniform1f(U.uAspect, a);
+  gl.uniform1f(U.uYaw, yaw);
+  gl.uniform1f(U.uPitch, pitch);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  const sp = 50 * DEG * dt;
+  if (keys.has("arrowleft") || keys.has("a")) yaw -= sp;
+  if (keys.has("arrowright") || keys.has("d")) yaw += sp;
+  if (keys.has("arrowup") || keys.has("w")) pitch += sp;
+  if (keys.has("arrowdown") || keys.has("s")) pitch -= sp;
+  clampAll();
+  draw(Math.tan(vfov / 2), aspect);
+
+  const n = viewNumbers(Math.tan(vfov / 2), aspect);
+  const half = n.hfov / 2;
+  const a0 = (n.heading - half - 90) * DEG, a1 = (n.heading + half - 90) * DEG, r = 36;
+  document.getElementById("cone").setAttribute("d",
+    `M0 0 L${r * Math.cos(a0)} ${r * Math.sin(a0)} A${r} ${r} 0 0 1 ${r * Math.cos(a1)} ${r * Math.sin(a1)} Z`);
+  const pd = pitch / DEG;
+  document.querySelector("#facing b").textContent = pd > 60 ? "天井" : pd < -60 ? "床" : n.dir;
+  document.getElementById("deg").textContent = `方位 ${n.heading.toFixed(0)}°　上下 ${pd.toFixed(0)}°　画角 ${n.hfov.toFixed(0)}°`;
+  requestAnimationFrame(frame);
+}
+
+function loadImage(src) {
+  return new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = src; });
+}
+const maxTex = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), 8192);
+const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
+function upload(unit, source, w, h) {
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  if (source) {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+  } else {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  }
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+}
+function fitCanvas(img) {  // テクスチャの上限より大きい画像は縮める
+  const s = Math.min(1, maxTex / Math.max(img.naturalWidth, img.naturalHeight));
+  if (s === 1) return img;
+  const cv = document.createElement("canvas");
+  cv.width = Math.floor(img.naturalWidth * s); cv.height = Math.floor(img.naturalHeight * s);
+  cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+  return cv;
+}
+
+Promise.all([loadImage(IMAGE), HAS_CAPS ? loadImage(UP_IMAGE) : null, HAS_CAPS ? loadImage(DOWN_IMAGE) : null]).then(([img, up, down]) => {
+  const W = img.naturalWidth, H = img.naturalHeight;
+  let n = 1;
+  while (n < 4 && W / n > maxTex) n *= 2;
+  const tileW = W / n;
+  const cv = document.createElement("canvas");
+  cv.width = Math.min(Math.ceil(tileW), maxTex); cv.height = Math.min(H, maxTex);
+  const ctx = cv.getContext("2d");
+  for (let i = 0; i < 4; i++) {
+    if (i < n) {
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      ctx.drawImage(img, i * tileW, 0, tileW, H, 0, 0, cv.width, cv.height);
+      upload(i, cv);
+    } else upload(i, null);
+    gl.uniform1i(U["uT" + i], i);
+  }
+  upload(4, up ? fitCanvas(up) : null); gl.uniform1i(U.uUp, 4);
+  upload(5, down ? fitCanvas(down) : null); gl.uniform1i(U.uDown, 5);
+  gl.uniform1f(U.uTiles, n);
+  window.panoInfo = { W, H, tiles: n, tileW, caps: HAS_CAPS, maxTex: gl.getParameter(gl.MAX_TEXTURE_SIZE) };
+  document.getElementById("loading").remove();
+  resize();
+  if (aspect < 1) { vfov = maxVfov(); clampAll(); }  // 縦長の画面では広めに見せる
+  requestAnimationFrame(frame);
+}).catch(() => { document.getElementById("loading").textContent = "画像を読み込めませんでした"; });
+</script>
+</body>
+</html>
