@@ -13,9 +13,9 @@ a single-file HTML viewer, and loop videos for social media. Image generation us
 ## サンプル
 
 - 見回せるビューア（ブラウザでそのまま開けます）：[https://fukachan.jp/tools/360PanoramaGenerator/sample_rooftop](https://fukachan.jp/tools/360PanoramaGenerator/sample_rooftop)
-- 10秒の見回し動画（1周 → 真上 → 真下 → 正面に戻る）
+- 10秒の見回し動画（1周 → 真上 → 真下 → 正面に戻る）。目の前に女の子を立たせた屋上のサンプル
 
-<img src="samples/cafe_tour10.gif" width="480">
+<img src="samples/rooftop_tour10.gif" width="480">
 
 ## できること
 
@@ -116,7 +116,7 @@ manga-room-background/
   references/              部屋ファイルの例、天井・床のプロンプトの例
 examples/cafe_terrace/     屋外（屋上テラス）のサンプルを作ったときのガイド・プロンプト
 examples/rooftop_girl/     屋上のサンプルのガイド・プロンプトと、人物を目の前に立たせるスクリプト
-samples/                   カフェのサンプル（元の絵・GIF・ビューア）
+samples/                   カフェと屋上のサンプル（元の絵・GIF・ビューア）
 ```
 
 ## ライセンス
